@@ -103,6 +103,7 @@ bool Mapper::mappingPE(DWORD pid, const std::vector<uint8_t>& rawPeBuff)
 	return true;
 }
 
+
 bool Mapper::mapToTargetProcess(DWORD pid)
 {
 	ScopedHandle procHandle(OpenProcess(PROCESS_VM_OPERATION | PROCESS_VM_WRITE, false, pid));
@@ -120,6 +121,14 @@ bool Mapper::mapToTargetProcess(DWORD pid)
 		m_RamPeImage.clear(); 
 		return false; 
 	}
+
+	if (!baseRelocation()) 
+	{ 
+		VirtualFreeEx(procHandle.getHandle(), m_memPageAdr, 0, MEM_RELEASE);
+		m_RamPeImage.clear();
+		m_memPageAdr = nullptr;
+		return false;
+	}
 	
 	SIZE_T nbByteWrite{ 0 };
 	if (!WriteProcessMemory(procHandle.getHandle(), m_memPageAdr, m_RamPeImage.data(), m_RamPeImage.size(), &nbByteWrite) || nbByteWrite < m_RamPeImage.size()) 
@@ -132,6 +141,104 @@ bool Mapper::mapToTargetProcess(DWORD pid)
 	}
 	
 	snprintf(m_szLastLogMapping, sizeof(m_szLastLogMapping), "m_memPageAdr :  %p\r\n", m_memPageAdr);
+	return true;
+}
+
+
+bool Mapper::baseRelocation()
+{
+	const IMAGE_DOS_HEADER* pDosHeader = (IMAGE_DOS_HEADER*)m_RamPeImage.data();
+	const IMAGE_NT_HEADERS* pNtHeader = (IMAGE_NT_HEADERS*)(m_RamPeImage.data() + pDosHeader->e_lfanew);
+	uintptr_t delta = (uintptr_t)m_memPageAdr - pNtHeader->OptionalHeader.ImageBase;
+
+	if (delta == 0)
+	{
+		snprintf(m_szLastLogMapping, sizeof(m_szLastLogMapping), "baseRelocation :: delta == 0\r\n");
+		return true;
+	}
+
+	if (IMAGE_DIRECTORY_ENTRY_BASERELOC >= pNtHeader->OptionalHeader.NumberOfRvaAndSizes)
+	{
+		snprintf(m_szLastLogMapping, sizeof(m_szLastLogMapping), "baseRelocation :: IMAGE_DIRECTORY_ENTRY_BASERELOC >= pNtHeader->OptionalHeader.NumberOfRvaAndSizes\r\n");
+		return false;
+	}
+
+	DWORD sizeBaseReloc = pNtHeader->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_BASERELOC].Size;
+	DWORD rvaBaseReloc = pNtHeader->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_BASERELOC].VirtualAddress;
+
+	if ((rvaBaseReloc == 0 || sizeBaseReloc == 0))
+	{
+		snprintf(m_szLastLogMapping, sizeof(m_szLastLogMapping), "(rvaBaseReloc == 0 || sizeBaseReloc == 0)\r\n");
+		return false;
+	}
+
+	if ((uint64_t)rvaBaseReloc + (uint64_t)sizeBaseReloc > (uint64_t)m_RamPeImage.size() || sizeof(IMAGE_BASE_RELOCATION) > (size_t)sizeBaseReloc)
+	{
+		snprintf(m_szLastLogMapping, sizeof(m_szLastLogMapping), "baseRelocation ::(uint64_t)rvaBaseReloc + (uint64_t)sizeBaseReloc > (uint64_t)m_RamPeImage.size() || sizeof(IMAGE_BASE_RELOCATION) > (size_t)sizeBaseReloc\r\n");
+		return false;
+	}
+
+	DWORD SizeOfBlockTotal{ 0 };
+
+	while ((uint64_t)SizeOfBlockTotal + (uint64_t)sizeof(IMAGE_BASE_RELOCATION) <= (uint64_t)sizeBaseReloc)
+	{
+		uint8_t* curBlock = m_RamPeImage.data() + rvaBaseReloc + SizeOfBlockTotal;
+		const IMAGE_BASE_RELOCATION* curImgBlock = (IMAGE_BASE_RELOCATION*)curBlock;
+		
+		if (curImgBlock->VirtualAddress == 0 && curImgBlock->SizeOfBlock == 0)
+		{
+			break;
+		}
+
+		if (curImgBlock->SizeOfBlock < sizeof(IMAGE_BASE_RELOCATION))
+		{
+			snprintf(m_szLastLogMapping, sizeof(m_szLastLogMapping), "curImgBlock->SizeOfBlock < sizeof(IMAGE_BASE_RELOCATION)\r\n");
+			return false;
+		}
+
+		if ((uint64_t)curImgBlock->SizeOfBlock + (uint64_t)SizeOfBlockTotal > (uint64_t)sizeBaseReloc)
+		{
+			snprintf(m_szLastLogMapping, sizeof(m_szLastLogMapping), "(uint64_t)curImgBlock->SizeOfBlock + (uint64_t)SizeOfBlockTotal > (uint64_t)sizeBaseReloc\r\n");
+			return false;
+		}
+
+		DWORD nbEntry = (curImgBlock->SizeOfBlock - sizeof(IMAGE_BASE_RELOCATION)) / sizeof(uint16_t);
+		uint8_t* pEntry = curBlock + sizeof(IMAGE_BASE_RELOCATION);
+		const uint16_t* entry = (uint16_t*)pEntry;
+
+		for (size_t i = 0; i < nbEntry; i++)
+		{
+			if ((entry[i] >> 12) == IMAGE_REL_BASED_ABSOLUTE)
+			{
+				continue;
+			}
+			
+			if ((entry[i] >> 12) != IMAGE_REL_BASED_HIGHLOW)
+			{
+				snprintf(m_szLastLogMapping, sizeof(m_szLastLogMapping), "(entry[i] >> 12) != IMAGE_REL_BASED_HIGHLOW\r\n");
+				return false;
+			}
+
+			DWORD offset = entry[i] & 0x0FFF;
+			uint64_t targetRVA = (uint64_t)offset + (uint64_t)curImgBlock->VirtualAddress;
+			
+			if ((uint64_t)targetRVA + sizeof(uintptr_t) > m_RamPeImage.size())
+			{
+				snprintf(m_szLastLogMapping, sizeof(m_szLastLogMapping), "(uint64_t)targetRVA + sizeof(uintptr_t) > m_RamPeImage.size()\r\n");
+				return false;
+			}
+
+			uintptr_t oldVa{0};
+			memcpy(&oldVa, (m_RamPeImage.data() + targetRVA), sizeof(uintptr_t));
+			uintptr_t newVA = oldVa + delta;
+			memcpy((m_RamPeImage.data() + targetRVA), &newVA, sizeof(uintptr_t));
+
+		}
+
+
+		SizeOfBlockTotal += curImgBlock->SizeOfBlock;
+	}
+
 	return true;
 }
 

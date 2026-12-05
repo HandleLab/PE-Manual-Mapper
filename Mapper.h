@@ -20,6 +20,8 @@ private:
 
 	bool mapToTargetProcess(DWORD pid);
 
+	bool baseRelocation();
+
 	std::vector<uint8_t> m_RamPeImage{ 0 };
 	
 	char m_szLastLogMapping[256];
