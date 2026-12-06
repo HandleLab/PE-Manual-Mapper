@@ -5,6 +5,7 @@
 
 /* Logic used for the mapping of the PE into an external process */
 
+
 class Mapper
 {
 public:
@@ -27,5 +28,7 @@ private:
 	char m_szLastLogMapping[256];
 
 	LPVOID m_memPageAdr{ nullptr };
+
+
 };
 
