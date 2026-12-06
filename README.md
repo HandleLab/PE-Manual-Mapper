@@ -1,4 +1,4 @@
-# dll_injector
+# PE-Manual-Mapper
 Custom C++ PE Manual Mapper built from scratch for Windows Internals research
 
 > **Work in Progress** — Active development project focused on reimplementing core Windows Loader mechanisms step by step, verified dynamically in `x32dbg`.
