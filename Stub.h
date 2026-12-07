@@ -18,4 +18,4 @@ struct context
 
 DWORD __stdcall funcStub(context* contextPtr);
 
-void sentinelleFun();
+void sentinelleFunc();

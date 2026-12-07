@@ -1,5 +1,5 @@
 #include "Mapper.h"
-#include "ScopedHandle.h"
+
 
 Mapper::Mapper()
 {
@@ -9,7 +9,7 @@ Mapper::Mapper()
 Mapper::~Mapper()
 {
 }
-/* Mapping of the PE */
+/* Mapping of the PE / Main Function */
 bool Mapper::mappingPE(DWORD pid, const std::vector<uint8_t>& rawPeBuff)
 {
 	m_RamPeImage.clear();
@@ -97,12 +97,23 @@ bool Mapper::mappingPE(DWORD pid, const std::vector<uint8_t>& rawPeBuff)
 
 	if (!mapToTargetProcess(pid))
 	{
+		m_RamPeImage.clear();
+		return false;
+	}
+	
+	/* ADD Wrapper to clean m_memPageAdr */
+	ScopedHandle procHandle(OpenProcess(PROCESS_VM_OPERATION | PROCESS_VM_WRITE, false, pid));
+	if (!callStubLoader(pid))
+	{
+		VirtualFreeEx(procHandle.getHandle(), m_memPageAdr, 0, MEM_RELEASE);
+		m_RamPeImage.clear();
 		return false;
 	}
 	
 	return true;
 }
 
+/* Tools for Mapper::mappingPE */
 
 bool Mapper::mapToTargetProcess(DWORD pid)
 {
@@ -239,6 +250,141 @@ bool Mapper::baseRelocation()
 		SizeOfBlockTotal += curImgBlock->SizeOfBlock;
 	}
 
+	return true;
+}
+
+
+bool Mapper::callStubLoader(DWORD pid)
+{/* Alloc virtual space and call stub loader */
+
+	context structContext;
+
+	ScopedHandle procHandle(OpenProcess(PROCESS_VM_OPERATION | PROCESS_VM_WRITE, false, pid));
+	if (!procHandle.verifyHandle())
+	{
+		snprintf(m_szLastLogMapping, sizeof(m_szLastLogMapping), "!procHandle.verifyHandle()\r\n");
+		return false;
+	}
+
+	uintptr_t pFuncStub = (uintptr_t)funcStub;
+	uintptr_t pSentinelleFunc = (uintptr_t)sentinelleFunc;
+
+	if (pFuncStub >= pSentinelleFunc)
+	{
+		snprintf(m_szLastLogMapping, sizeof(m_szLastLogMapping), "sentinelleFun < funcStub\r\n");
+		return false;
+	}
+
+	SIZE_T sizeFuncStub = pSentinelleFunc - pFuncStub;
+	HMODULE HandleKernel32 = GetModuleHandleW(L"Kernel32.dll");
+	if (HandleKernel32 == nullptr)
+	{
+		snprintf(m_szLastLogMapping, sizeof(m_szLastLogMapping), "HandleKernel32 == nullptr\r\n");
+		return false;
+	}
+	/* Init Context struct */
+	structContext.dllBaseAdr = m_memPageAdr;
+	structContext.fLoadLibrary = (PFN_LoadLibrary)GetProcAddress(HandleKernel32, "LoadLibraryA");
+	structContext.fGetProcAdr = (PFN_GetProcAdr)GetProcAddress(HandleKernel32, "GetProcAddress");
+	if (structContext.fLoadLibrary == nullptr || structContext.fGetProcAdr == nullptr)
+	{
+		snprintf(m_szLastLogMapping, sizeof(m_szLastLogMapping), "structContext.fLoadLibrary == nullptr || structContext.fGetProcAdr == nullptr\r\n");
+		return false;
+	}
+
+	IMAGE_DOS_HEADER* pDosHeader = (IMAGE_DOS_HEADER*)m_RamPeImage.data();
+	IMAGE_NT_HEADERS* pNtHeader = (IMAGE_NT_HEADERS*)(m_RamPeImage.data() + pDosHeader->e_lfanew);
+	
+	if (pNtHeader->OptionalHeader.AddressOfEntryPoint > 0)
+	{
+		structContext.fDllMain = (PFN_DllMain)((uintptr_t)m_memPageAdr + pNtHeader->OptionalHeader.AddressOfEntryPoint);
+	}
+
+	/* Alloc memory et write */
+	LPVOID contextMemAdr = VirtualAllocEx(procHandle.getHandle(), NULL, sizeof(context), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+	
+	if (contextMemAdr == nullptr)
+	{
+		snprintf(m_szLastLogMapping, sizeof(m_szLastLogMapping), "contextMemAdr == nullptr\r\n");
+		return false;
+	}
+
+	LPVOID stubLdrMemAdr = VirtualAllocEx(procHandle.getHandle(), NULL, sizeFuncStub, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+
+	if (stubLdrMemAdr == nullptr)
+	{
+		VirtualFreeEx(procHandle.getHandle(), contextMemAdr, NULL, MEM_RELEASE);
+		snprintf(m_szLastLogMapping, sizeof(m_szLastLogMapping), "stubLdrMemAdr == nullptr\r\n");
+		return false;
+	}
+	/* write + virtual protect */
+	SIZE_T nbByteWrite{ 0 };
+	if (!WriteProcessMemory(procHandle.getHandle(), contextMemAdr, &structContext, sizeof(context), &nbByteWrite) || nbByteWrite < sizeof(context))
+	{
+		snprintf(m_szLastLogMapping, sizeof(m_szLastLogMapping), "!WriteProcessMemory(procHandle.getHandle(), contextMemAdr, &structContext, sizeof(context), &nbByteWrite) || nbByteWrite < sizeof(context)\r\n");
+		VirtualFreeEx(procHandle.getHandle(), contextMemAdr, NULL, MEM_RELEASE);
+		VirtualFreeEx(procHandle.getHandle(), stubLdrMemAdr, NULL, MEM_RELEASE);
+		return false;
+	}
+
+	nbByteWrite = 0;
+	if (!WriteProcessMemory(procHandle.getHandle(), stubLdrMemAdr, (LPCVOID)funcStub, sizeFuncStub, &nbByteWrite) || nbByteWrite < sizeFuncStub)
+	{
+		snprintf(m_szLastLogMapping, sizeof(m_szLastLogMapping), "!WriteProcessMemory(procHandle.getHandle(), stubLdrMemAdr, (LPCVOID)funcStub, sizeFuncStub, &nbByteWrite) || nbByteWrite < sizeFuncStub\r\n");
+		VirtualFreeEx(procHandle.getHandle(), contextMemAdr, NULL, MEM_RELEASE);
+		VirtualFreeEx(procHandle.getHandle(), stubLdrMemAdr, NULL, MEM_RELEASE);
+		return false;
+	}
+
+	DWORD oldprotect{ 0 };
+	if (!VirtualProtectEx(procHandle.getHandle(), stubLdrMemAdr, sizeFuncStub, PAGE_EXECUTE_READ, &oldprotect))
+	{
+		snprintf(m_szLastLogMapping, sizeof(m_szLastLogMapping), "!VirtualProtectEx(procHandle.getHandle(), stubLdrMemAdr, sizeFuncStub, PAGE_EXECUTE_READ, &oldprotect)\r\n");
+		VirtualFreeEx(procHandle.getHandle(), contextMemAdr, NULL, MEM_RELEASE);
+		VirtualFreeEx(procHandle.getHandle(), stubLdrMemAdr, NULL, MEM_RELEASE);
+		return false; 
+	}
+
+	ScopedHandle threadHandle(CreateRemoteThread(procHandle.getHandle(), NULL, 0, (LPTHREAD_START_ROUTINE)stubLdrMemAdr, contextMemAdr, 0, NULL));
+	if (!threadHandle.verifyHandle())
+	{
+		snprintf(m_szLastLogMapping, sizeof(m_szLastLogMapping), "threadHandle.verifyHandle()\r\n");
+		VirtualFreeEx(procHandle.getHandle(), contextMemAdr, NULL, MEM_RELEASE);
+		VirtualFreeEx(procHandle.getHandle(), stubLdrMemAdr, NULL, MEM_RELEASE);
+		return false;
+	}
+
+	DWORD timeout = 5000;
+	DWORD objectReturn = WaitForSingleObject(threadHandle.getHandle(), timeout);
+	
+	switch (objectReturn)
+	{
+	case WAIT_TIMEOUT:
+		snprintf(m_szLastLogMapping, sizeof(m_szLastLogMapping), "WAIT_TIMEOUT\r\n");
+		return false;
+
+	case WAIT_FAILED:
+		snprintf(m_szLastLogMapping, sizeof(m_szLastLogMapping), "WAIT_FAILED\r\n");
+		return false;
+
+	case WAIT_OBJECT_0:
+	{
+		DWORD threadReturnValue{ 0 };
+		VirtualFreeEx(procHandle.getHandle(), contextMemAdr, NULL, MEM_RELEASE);
+		VirtualFreeEx(procHandle.getHandle(), stubLdrMemAdr, NULL, MEM_RELEASE);
+		
+		if (!GetExitCodeThread(threadHandle.getHandle(), &threadReturnValue))
+		{
+			snprintf(m_szLastLogMapping, sizeof(m_szLastLogMapping), "!GetExitCodeThread(threadHandle.getHandle(), &threadReturnValue)\r\n");
+			return false;
+		}
+		/* ADD function to manage return code */
+		break;
+	}
+	default:
+		return false;
+	}
+		
 	return true;
 }
 

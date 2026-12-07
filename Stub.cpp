@@ -80,7 +80,7 @@ DWORD __stdcall funcStub(context* contextPtr)
 	return 0;
 }
 
-void sentinelleFun()
+void sentinelleFunc()
 {
 
 }
