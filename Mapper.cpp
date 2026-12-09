@@ -224,7 +224,14 @@ bool Mapper::baseRelocation()
 				continue;
 			}
 			
-			if ((entry[i] >> 12) != IMAGE_REL_BASED_HIGHLOW)
+			int imgRelBased = IMAGE_REL_BASED_HIGHLOW;
+
+			if constexpr (sizeof(uintptr_t) == 8)
+			{
+				imgRelBased = IMAGE_REL_BASED_DIR64;
+			}
+
+			if ((entry[i] >> 12) != imgRelBased)
 			{
 				snprintf(m_szLastLogMapping, sizeof(m_szLastLogMapping), "(entry[i] >> 12) != IMAGE_REL_BASED_HIGHLOW\r\n");
 				return false;
@@ -271,7 +278,7 @@ bool Mapper::callStubLoader(DWORD pid)
 
 	if (pFuncStub >= pSentinelleFunc)
 	{
-		snprintf(m_szLastLogMapping, sizeof(m_szLastLogMapping), "sentinelleFun < funcStub\r\n");
+		snprintf(m_szLastLogMapping, sizeof(m_szLastLogMapping), "pFuncStub >= pSentinelleFunc\r\n");
 		return false;
 	}
 
