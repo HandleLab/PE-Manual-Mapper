@@ -1,7 +1,7 @@
 # PE-Manual-Mapper
 Custom C++ PE Manual Mapper built from scratch for Windows Internals research
 
-> **Work in Progress** — Active development project focused on reimplementing core Windows Loader mechanisms step by step, verified dynamically in `x32dbg`.
+> **Work in Progress** — Active development project focused on reimplementing core Windows Loader mechanisms step by step, verified dynamically in `x64dbg`.
 
 ## Overview
 
@@ -10,8 +10,8 @@ This project explores the Portable Executable (PE) format and Windows memory man
 ## Environment
 
 - **Language:** Modern C++ (MSVC)
-- **Target Architecture:** x86 (x64 planned)
-- **Validation Tools:** x32dbg
+- **Target Architecture:** This project supports both **x86** and **x64** architectures. selected at **compile-time**
+- **Validation Tools:** x32dbg/x64dbg * 
 
 ## Disclaimer
 
