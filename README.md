@@ -74,7 +74,7 @@ Replicating the Windows Loader from Ring 3 lets you run a DLL without leaving a 
 
 That's exactly why more advanced techniques like `Module Stomping` and `Threadless Injection` exist: to avoid running code out of `MEM_PRIVATE` or starting a thread inside `Unbacked Memory`.
 
-## Tools & References
+## Tools
 
 * [System Informer](https://github.com/winsiderss/systeminformer)
 * [Moneta](https://github.com/forrest-orr/moneta)
